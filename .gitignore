@@ -76,3 +76,5 @@ langsmith-data/
 langsmith-exports/
 wandb/
 mlruns/
+
+clario-app/target/

@@ -1,7 +1,7 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { Bot, Send, Ticket, AlertCircle, CheckCircle2, ShieldAlert, Cpu, History, X, Clock, CheckCircle } from 'lucide-react';
+import { useState, useEffect, useRef } from 'react';
+import { Bot, Send, Ticket, AlertCircle, CheckCircle2, ShieldAlert, Cpu, History, X, Clock, CheckCircle, Mic, Square, ChevronDown, ChevronUp } from 'lucide-react';
 
 
 type TicketState = {
@@ -24,12 +24,53 @@ type TicketResponse = {
   detail?: string;
 };
 
+type TicketClassification = {
+  category?: string;
+  priority?: string;
+  sentiment?: string;
+  confidence?: number;
+};
+
+type TicketResolution = {
+  final_response: string;
+  resolved_by: string;
+  escalated?: boolean;
+  escalation_reasons?: string[] | null;
+  resolved_at?: string;
+};
+
 type TicketWithResolution = {
   id: string;
   raw_text: string;
+  subject?: string;
+  status?: string;
   created_at: string;
-  resolutions: { final_response: string; resolved_by: string }[];
+  ticket_classifications?: TicketClassification[];
+  resolutions: TicketResolution[];
 };
+
+interface MinimalSpeechRecognitionResult {
+  isFinal: boolean;
+  0: { transcript: string };
+}
+
+interface MinimalSpeechRecognitionEvent {
+  resultIndex: number;
+  results: MinimalSpeechRecognitionResult[];
+}
+
+interface MinimalSpeechRecognition extends EventTarget {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  start: () => void;
+  stop: () => void;
+  onresult: ((event: MinimalSpeechRecognitionEvent) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+}
+
+type SpeechRecognitionCtor = new () => MinimalSpeechRecognition;
 
 import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
@@ -43,8 +84,18 @@ export default function Home() {
   const [error, setError] = useState<string | null>(null);
   const [pastTickets, setPastTickets] = useState<TicketWithResolution[]>([]);
   const [showHistory, setShowHistory] = useState(false);
+  const [expandedTicketId, setExpandedTicketId] = useState<string | null>(null);
+  const [isRecording, setIsRecording] = useState(false);
 
-  
+  const recognitionRef = useRef<MinimalSpeechRecognition | null>(null);
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const animationFrameRef = useRef<number | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const baseTextRef = useRef('');
+  const finalTranscriptRef = useRef('');
+
   const { user, role, loading, roleLoading } = useAuth();
   const router = useRouter();
 
@@ -52,7 +103,7 @@ export default function Home() {
     if (!user) return;
     const { data } = await supabase
       .from('tickets')
-      .select('*, resolutions(*)')
+      .select('*, ticket_classifications(*), resolutions(*)')
       .eq('user_id', user.id)
       .order('created_at', { ascending: false });
     if (data) setPastTickets(data);
@@ -70,6 +121,15 @@ export default function Home() {
     }
   }, [user, role, loading, roleLoading, router]);
 
+  useEffect(() => {
+    return () => {
+      recognitionRef.current?.stop();
+      if (animationFrameRef.current) cancelAnimationFrame(animationFrameRef.current);
+      micStreamRef.current?.getTracks().forEach((track) => track.stop());
+      audioContextRef.current?.close();
+    };
+  }, []);
+
   const handleLogout = async () => {
     await supabase.auth.signOut();
     router.refresh();
@@ -82,6 +142,115 @@ export default function Home() {
       </div>
     );
   }
+
+  const drawWaveform = () => {
+    const analyser = analyserRef.current;
+    if (!analyser) return;
+
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext('2d');
+    if (!canvas || !ctx) {
+      // Canvas hasn't mounted yet (isRecording state just flipped) — retry next frame.
+      animationFrameRef.current = requestAnimationFrame(drawWaveform);
+      return;
+    }
+
+    const bufferLength = analyser.frequencyBinCount;
+    const dataArray = new Uint8Array(bufferLength);
+    const barCount = 32;
+    const step = Math.max(1, Math.floor(bufferLength / barCount));
+    const barWidth = canvas.width / barCount;
+
+    const render = () => {
+      animationFrameRef.current = requestAnimationFrame(render);
+      analyser.getByteFrequencyData(dataArray);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      for (let i = 0; i < barCount; i++) {
+        const value = dataArray[i * step];
+        const barHeight = Math.max(2, (value / 255) * canvas.height);
+        const x = i * barWidth;
+        const y = (canvas.height - barHeight) / 2;
+        ctx.fillStyle = '#f87171';
+        ctx.fillRect(x + 1, y, Math.max(1, barWidth - 2), barHeight);
+      }
+    };
+    render();
+  };
+
+  const stopRecording = () => {
+    recognitionRef.current?.stop();
+    recognitionRef.current = null;
+
+    if (animationFrameRef.current) cancelAnimationFrame(animationFrameRef.current);
+    animationFrameRef.current = null;
+    micStreamRef.current?.getTracks().forEach((track) => track.stop());
+    micStreamRef.current = null;
+    audioContextRef.current?.close();
+    audioContextRef.current = null;
+    analyserRef.current = null;
+
+    setIsRecording(false);
+  };
+
+  const startRecording = async () => {
+    setError(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      micStreamRef.current = stream;
+
+      // Live waveform, driven by actual mic amplitude — purely visual, not tied to transcription
+      const audioContext = new AudioContext();
+      const source = audioContext.createMediaStreamSource(stream);
+      const analyser = audioContext.createAnalyser();
+      analyser.fftSize = 256;
+      source.connect(analyser);
+      audioContextRef.current = audioContext;
+      analyserRef.current = analyser;
+      drawWaveform();
+
+      // Live speech-to-text: text is typed into the box as you talk.
+      // Stop only tears down the mic/recognizer — no transcription step happens after.
+      const RecognitionCtor =
+        (window as unknown as { SpeechRecognition?: SpeechRecognitionCtor }).SpeechRecognition ??
+        (window as unknown as { webkitSpeechRecognition?: SpeechRecognitionCtor }).webkitSpeechRecognition;
+
+      if (RecognitionCtor) {
+        const recognition = new RecognitionCtor();
+        recognition.continuous = true;
+        recognition.interimResults = true;
+        recognition.lang = 'en-US';
+
+        baseTextRef.current = ticketText.trim();
+        finalTranscriptRef.current = '';
+
+        recognition.onresult = (event: MinimalSpeechRecognitionEvent) => {
+          let interim = '';
+          let finalChunk = '';
+          for (let i = event.resultIndex; i < event.results.length; i++) {
+            const transcript = event.results[i][0].transcript;
+            if (event.results[i].isFinal) finalChunk += transcript;
+            else interim += transcript;
+          }
+          if (finalChunk) finalTranscriptRef.current += finalChunk;
+
+          const spoken = `${finalTranscriptRef.current}${interim}`.trim();
+          setTicketText(
+            baseTextRef.current && spoken ? `${baseTextRef.current} ${spoken}` : spoken || baseTextRef.current
+          );
+        };
+        recognition.onerror = () => setError('Voice recognition error — check microphone permissions.');
+        recognition.start();
+        recognitionRef.current = recognition;
+      } else {
+        setError('Live captions need Chrome or Edge. The recording wave will still show, but text will not be typed automatically.');
+      }
+
+      setIsRecording(true);
+    } catch (err) {
+      console.error(err);
+      setError('Microphone access was denied or is unavailable.');
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -266,16 +435,41 @@ export default function Home() {
                 placeholder="Describe the customer's issue..."
                 className="glass-input w-full px-4 py-3 rounded-xl h-40 resize-y"
               />
+              {isRecording && (
+                <div className="mt-3 flex items-center gap-3 rounded-xl border border-red-500/30 bg-slate-900/50 px-3 py-2">
+                  <span className="flex items-center gap-1.5 text-xs font-semibold text-red-300 shrink-0">
+                    <span className="w-2 h-2 rounded-full bg-red-400 animate-pulse" />
+                    REC
+                  </span>
+                  <canvas ref={canvasRef} width={400} height={36} className="w-full h-9" />
+                </div>
+              )}
             </div>
 
-            <button
-              type="submit"
-              disabled={isProcessing}
-              className="w-full bg-gradient-to-r from-indigo-500 to-sky-500 hover:from-indigo-400 hover:to-sky-400 text-white font-semibold py-4 px-6 rounded-xl transition-all duration-300 shadow-[0_0_20px_rgba(99,102,241,0.3)] hover:shadow-[0_0_30px_rgba(99,102,241,0.5)] flex items-center justify-center space-x-2 disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <span>{isProcessing ? 'Processing...' : 'Submit to Pipeline'}</span>
-              {!isProcessing && <Send className="w-4 h-4 ml-2" />}
-            </button>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={isRecording ? stopRecording : startRecording}
+                disabled={isProcessing}
+                className={`shrink-0 flex items-center justify-center space-x-2 font-semibold py-4 px-5 rounded-xl transition-all duration-300 border disabled:opacity-50 disabled:cursor-not-allowed ${
+                  isRecording
+                    ? 'bg-red-500/20 border-red-500/40 text-red-300 animate-pulse'
+                    : 'bg-slate-800/60 border-slate-700/50 text-slate-300 hover:border-indigo-500/40 hover:text-white'
+                }`}
+              >
+                {isRecording ? <Square className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                <span>{isRecording ? 'Stop' : 'Speak'}</span>
+              </button>
+
+              <button
+                type="submit"
+                disabled={isProcessing}
+                className="flex-1 bg-gradient-to-r from-indigo-500 to-sky-500 hover:from-indigo-400 hover:to-sky-400 text-white font-semibold py-4 px-6 rounded-xl transition-all duration-300 shadow-[0_0_20px_rgba(99,102,241,0.3)] hover:shadow-[0_0_30px_rgba(99,102,241,0.5)] flex items-center justify-center space-x-2 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <span>{isProcessing ? 'Processing...' : 'Submit to Pipeline'}</span>
+                {!isProcessing && <Send className="w-4 h-4 ml-2" />}
+              </button>
+            </div>
           </form>
         </section>
 
@@ -368,37 +562,129 @@ export default function Home() {
                 </div>
               ) : (
                 pastTickets.map(t => {
-                  const resolved = t.resolutions && t.resolutions.length > 0;
+                  const resolution = t.resolutions?.find(r => !r.escalated) || t.resolutions?.[0];
+                  const isEscalated = t.resolutions?.some(r => r.escalated) || t.status === 'escalated';
+                  const isResolved = !isEscalated && !!resolution?.final_response;
+                  const cls = t.ticket_classifications?.[0];
+                  const isExpanded = expandedTicketId === t.id;
                   return (
                     <div
                       key={t.id}
-                      className={`rounded-2xl border p-4 ${
-                        resolved
-                          ? 'bg-slate-900/60 border-slate-700/40'
-                          : 'bg-slate-900/30 border-slate-800/40'
+                      onClick={() => setExpandedTicketId(isExpanded ? null : t.id)}
+                      className={`rounded-2xl border p-4 cursor-pointer transition-colors hover:border-indigo-500/40 ${
+                        isEscalated
+                          ? 'bg-red-950/10 border-red-500/20'
+                          : isResolved
+                            ? 'bg-slate-900/60 border-slate-700/40'
+                            : 'bg-slate-900/30 border-slate-800/40'
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2 mb-3">
                         <p className="text-sm text-slate-200 leading-relaxed italic flex-1">"{t.raw_text}"</p>
-                        {resolved ? (
-                          <span className="flex items-center shrink-0 text-xs text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 rounded-full">
-                            <CheckCircle className="w-3 h-3 mr-1" /> Resolved
-                          </span>
-                        ) : (
-                          <span className="flex items-center shrink-0 text-xs text-amber-400 bg-amber-500/10 border border-amber-500/30 px-2 py-0.5 rounded-full">
-                            <Clock className="w-3 h-3 mr-1" /> Pending
-                          </span>
-                        )}
+                        <div className="flex items-center gap-2 shrink-0">
+                          {isEscalated ? (
+                            <span className="flex items-center text-xs text-red-400 bg-red-500/10 border border-red-500/30 px-2 py-0.5 rounded-full">
+                              <ShieldAlert className="w-3 h-3 mr-1" /> Escalated
+                            </span>
+                          ) : isResolved ? (
+                            <span className="flex items-center text-xs text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 rounded-full">
+                              <CheckCircle className="w-3 h-3 mr-1" /> Resolved
+                            </span>
+                          ) : (
+                            <span className="flex items-center text-xs text-amber-400 bg-amber-500/10 border border-amber-500/30 px-2 py-0.5 rounded-full">
+                              <Clock className="w-3 h-3 mr-1" /> Pending
+                            </span>
+                          )}
+                          {isExpanded ? (
+                            <ChevronUp className="w-4 h-4 text-slate-500" />
+                          ) : (
+                            <ChevronDown className="w-4 h-4 text-slate-500" />
+                          )}
+                        </div>
                       </div>
-                      {resolved ? (
+
+                      {resolution?.final_response ? (
                         <div className="bg-[#0b1120] rounded-xl p-3 border border-slate-800">
-                          <span className="text-xs uppercase tracking-wider text-slate-500 block mb-1">AI Response</span>
-                          <p className="text-emerald-300 text-xs leading-relaxed">{t.resolutions[0].final_response}</p>
+                          <span className="text-xs uppercase tracking-wider text-slate-500 block mb-1">
+                            {isEscalated ? 'Status Note' : 'AI Response'}
+                          </span>
+                          <p className={`text-xs leading-relaxed ${isEscalated ? 'text-red-300/80' : 'text-emerald-300'}`}>
+                            {resolution.final_response}
+                          </p>
                         </div>
                       ) : (
                         <p className="text-xs text-slate-500 italic">Awaiting agent review…</p>
                       )}
-                      <p className="text-xs text-slate-600 mt-2">{new Date(t.created_at).toLocaleString()}</p>
+
+                      {!isExpanded && (
+                        <p className="mt-2 text-xs text-slate-600">Click to view full details</p>
+                      )}
+
+                      {isExpanded && (
+                        <div className="mt-3 pt-3 border-t border-slate-800/60 space-y-3">
+                          <div className="grid grid-cols-2 gap-2 text-xs">
+                            <div>
+                              <span className="text-slate-500 block">Ticket Reference</span>
+                              <span className="text-slate-300 font-mono">#{t.id.slice(0, 8)}</span>
+                            </div>
+                            {t.subject && (
+                              <div>
+                                <span className="text-slate-500 block">Subject</span>
+                                <span className="text-slate-300">{t.subject}</span>
+                              </div>
+                            )}
+                            <div>
+                              <span className="text-slate-500 block">Pipeline Status</span>
+                              <span className="text-slate-300 capitalize">{t.status || (isResolved ? 'resolved' : 'received')}</span>
+                            </div>
+                          </div>
+
+                          {cls && (cls.category || cls.priority || cls.sentiment || cls.confidence != null) && (
+                            <div>
+                              <span className="text-xs text-slate-500 block mb-1">AI Classification</span>
+                              <div className="flex flex-wrap gap-1.5">
+                                {cls.category && <DetailChip label={cls.category} color="indigo" />}
+                                {cls.priority && (
+                                  <DetailChip
+                                    label={cls.priority}
+                                    color={['high', 'urgent'].includes((cls.priority || '').toLowerCase()) ? 'red' : 'amber'}
+                                  />
+                                )}
+                                {cls.sentiment && <DetailChip label={cls.sentiment} color="sky" />}
+                                {cls.confidence != null && (
+                                  <DetailChip label={`${(cls.confidence * 100).toFixed(0)}% confidence`} color="indigo" />
+                                )}
+                              </div>
+                            </div>
+                          )}
+
+                          <div className="grid grid-cols-2 gap-2 text-xs">
+                            <div>
+                              <span className="text-slate-500 block">Submitted</span>
+                              <span className="text-slate-300">{new Date(t.created_at).toLocaleString()}</span>
+                            </div>
+                            {resolution?.resolved_at && (
+                              <div>
+                                <span className="text-slate-500 block">{isEscalated ? 'Escalated' : 'Resolved'}</span>
+                                <span className="text-slate-300">{new Date(resolution.resolved_at).toLocaleString()}</span>
+                              </div>
+                            )}
+                          </div>
+
+                          {isEscalated && resolution?.escalation_reasons && resolution.escalation_reasons.length > 0 && (
+                            <div>
+                              <span className="text-xs text-slate-500 block mb-1">Why it was escalated</span>
+                              <div className="flex flex-wrap gap-1">
+                                {resolution.escalation_reasons.map(r => (
+                                  <span key={r} className="text-xs bg-red-900/30 text-red-400 px-2 py-0.5 rounded border border-red-800/40">
+                                    {r.replace(/_/g, ' ')}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })
@@ -432,5 +718,19 @@ function MetricCard({ label, value }: { label: string; value?: string }) {
       <span className="text-xs font-medium text-slate-400 uppercase tracking-wider mb-1">{label}</span>
       <span className="text-slate-100 font-semibold truncate capitalize">{value ?? '—'}</span>
     </div>
+  );
+}
+
+function DetailChip({ label, color }: { label: string; color: 'indigo' | 'sky' | 'amber' | 'red' }) {
+  const colors: Record<string, string> = {
+    indigo: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/25',
+    sky: 'bg-sky-500/15 text-sky-300 border-sky-500/25',
+    amber: 'bg-amber-500/15 text-amber-300 border-amber-500/25',
+    red: 'bg-red-500/15 text-red-300 border-red-500/25',
+  };
+  return (
+    <span className={`inline-flex items-center text-xs px-2 py-0.5 rounded-full border font-medium capitalize ${colors[color]}`}>
+      {label}
+    </span>
   );
 }

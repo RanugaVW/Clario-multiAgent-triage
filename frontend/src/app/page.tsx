@@ -1,8 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { Bot, Send, Ticket, AlertCircle, CheckCircle2, ShieldAlert, Cpu, History, X, Clock, CheckCircle } from 'lucide-react';
-
+import { Bot, Send, Ticket, AlertCircle, CheckCircle2, ShieldAlert, Cpu, History, X, Clock, CheckCircle, LogOut } from 'lucide-react';
 
 type TicketState = {
   category?: string;
@@ -72,7 +71,7 @@ export default function Home() {
 
   const handleLogout = async () => {
     await supabase.auth.signOut();
-    router.refresh();
+    router.push('/login');
   };
 
   if (loading || roleLoading || !user) {
@@ -188,7 +187,14 @@ export default function Home() {
                 Agent Workspace
               </button>
             )}
-          </div>
+            <button
+              onClick={handleLogout}
+              className="p-2 hover:bg-slate-800 rounded-full transition-colors text-slate-400 hover:text-red-400"
+              title="Sign Out"
+            >
+              <LogOut className="w-5 h-5" />
+            </button>           
+                      </div>
         )}
 
         {/* My Tickets button — top-left of header */}
@@ -318,19 +324,12 @@ export default function Home() {
                     Agent Reasoning / Final Output
                   </h3>
                   <div className="bg-slate-900/50 rounded-xl p-5 border border-slate-700/50 text-slate-300 leading-relaxed">
-                    {result.handoff_package?.reasoning_summary || result.final_response || 'No final response was produced.'}
-                  </div>
+{result.handoff_package?.reasoning_summary || result.final_response || 'No final response was produced.'}
+              </div>
                 </div>
               </div>
 
-              <div className="glass-panel p-6 rounded-3xl">
-                <h3 className="text-sm font-medium text-slate-400 uppercase tracking-wider mb-4">
-                  Raw Graph State Payload
-                </h3>
-                <pre className="bg-[#0b1120] p-4 rounded-xl text-emerald-400/90 text-xs overflow-x-auto border border-slate-800 font-mono shadow-inner">
-                  {JSON.stringify(result, null, 2)}
-                </pre>
-              </div>
+              
             </div>
           )}
         </section>
@@ -339,19 +338,19 @@ export default function Home() {
       {/* ─── Slide-in Ticket History Drawer ─── */}
       {showHistory && (
         <div className="fixed inset-0 z-50 flex justify-end">
-          {/* backdrop */}
+{/* backdrop */}
           <div
             className="absolute inset-0 bg-black/60 backdrop-blur-sm"
             onClick={() => setShowHistory(false)}
           />
-          {/* panel */}
+{/* panel */}
           <aside className="relative z-10 w-full max-w-md bg-[#0d1526] border-l border-slate-700/50 h-full flex flex-col shadow-2xl animate-fade-in">
             <div className="flex items-center justify-between px-6 py-5 border-b border-slate-700/50">
               <div className="flex items-center space-x-3">
-                <History className="w-5 h-5 text-indigo-400" />
+                                  <History className="w-5 h-5 text-indigo-400" />
                 <h2 className="text-lg font-semibold text-white">My Tickets</h2>
-                <span className="text-xs bg-slate-700/60 text-slate-400 px-2 py-0.5 rounded-full">{pastTickets.length} total</span>
-              </div>
+                                  <span className="text-xs bg-slate-700/60 text-slate-400 px-2 py-0.5 rounded-full">{pastTickets.length} total</span>
+                              </div>
               <button
                 onClick={() => setShowHistory(false)}
                 className="p-2 rounded-lg hover:bg-slate-700/50 text-slate-400 hover:text-white transition-colors"
@@ -368,40 +367,40 @@ export default function Home() {
                 </div>
               ) : (
                 pastTickets.map(t => {
-                  const resolved = t.resolutions && t.resolutions.length > 0;
-                  return (
-                    <div
-                      key={t.id}
-                      className={`rounded-2xl border p-4 ${
+                                        const resolved = t.resolutions && t.resolutions.length > 0;
+                    return (
+                      <div
+                        key={t.id}
+                                                className={`rounded-2xl border p-4 ${
                         resolved
                           ? 'bg-slate-900/60 border-slate-700/40'
                           : 'bg-slate-900/30 border-slate-800/40'
                       }`}
-                    >
-                      <div className="flex items-start justify-between gap-2 mb-3">
+                      >
+                        <div className="flex items-start justify-between gap-2 mb-3">
                         <p className="text-sm text-slate-200 leading-relaxed italic flex-1">"{t.raw_text}"</p>
-                        {resolved ? (
-                          <span className="flex items-center shrink-0 text-xs text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 rounded-full">
-                            <CheckCircle className="w-3 h-3 mr-1" /> Resolved
-                          </span>
-                        ) : (
-                          <span className="flex items-center shrink-0 text-xs text-amber-400 bg-amber-500/10 border border-amber-500/30 px-2 py-0.5 rounded-full">
-                            <Clock className="w-3 h-3 mr-1" /> Pending
-                          </span>
-                        )}
-                      </div>
+                          {resolved ? (
+                            <span className="flex items-center shrink-0 text-xs text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 rounded-full">
+                              <CheckCircle className="w-3 h-3 mr-1" /> Resolved
+                            </span>
+                          ) : (
+                            <span className="flex items-center shrink-0 text-xs text-amber-400 bg-amber-500/10 border border-amber-500/30 px-2 py-0.5 rounded-full">
+                              <Clock className="w-3 h-3 mr-1" /> Pending
+                            </span>
+                          )}
+</div>
                       {resolved ? (
                         <div className="bg-[#0b1120] rounded-xl p-3 border border-slate-800">
                           <span className="text-xs uppercase tracking-wider text-slate-500 block mb-1">AI Response</span>
                           <p className="text-emerald-300 text-xs leading-relaxed">{t.resolutions[0].final_response}</p>
                         </div>
-                      ) : (
-                        <p className="text-xs text-slate-500 italic">Awaiting agent review…</p>
-                      )}
-                      <p className="text-xs text-slate-600 mt-2">{new Date(t.created_at).toLocaleString()}</p>
-                    </div>
-                  );
-                })
+                        ) : (
+                          <p className="text-xs text-slate-500 italic">Awaiting agent review…</p>
+                            )}
+                            <p className="text-xs text-slate-600 mt-2">{new Date(t.created_at).toLocaleString()}</p>
+                          </div>
+                                            );
+                  })
               )}
             </div>
           </aside>
@@ -411,16 +410,7 @@ export default function Home() {
       {/* Footer */}
       <footer className="mt-16 w-full flex justify-between items-center border-t border-slate-800/50 pt-6 text-sm text-slate-500 animate-fade-in" style={{ animationDelay: '0.4s' }}>
         <p>© 2026 Clario Support Systems</p>
-        {user ? (
-          <button onClick={handleLogout} className="hover:text-red-400 transition-colors flex items-center">
-            Sign Out
-          </button>
-        ) : (
-          <a href="/login" className="hover:text-indigo-400 transition-colors flex items-center">
-            <ShieldAlert className="w-4 h-4 mr-1.5" />
-            Sign In / Register
-          </a>
-        )}
+
       </footer>
     </main>
   );

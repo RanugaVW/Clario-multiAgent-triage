@@ -76,3 +76,7 @@ langsmith-data/
 langsmith-exports/
 wandb/
 mlruns/
+
+# Clario ML sidecar generated files
+clario-ml-sidecar/requirements-lock.txt
+clario-ml-sidecar/vector_store/chroma_data/

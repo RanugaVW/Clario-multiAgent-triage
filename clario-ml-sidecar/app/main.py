@@ -103,26 +103,7 @@ async def process_ticket(ticket: TicketRequest) -> dict:
         }
         supabase_client.table("ticket_classifications").insert(classification_payload).execute()
         
-        # Save RAG Drafts for each domain processed
-        agent_drafts = final_state.get("agent_drafts", {})
-        rag_scores = final_state.get("rag_top_score", {})
-        low_relevance = final_state.get("low_relevance_flags", {})
-        retrieved = final_state.get("retrieved_context", {})
-        for domain, draft_text in agent_drafts.items():
-            sources = [
-                {"text": r.get("text", ""), "source_file": r.get("source_file", ""), "score": r.get("score", 0)}
-                for r in retrieved.get(domain, [])
-            ]
-            draft_payload = {
-                "ticket_id": ticket.ticket_id,
-                "domain": domain,
-                "draft_text": draft_text,
-                "rag_top_score": rag_scores.get(domain, 0.0),
-                "low_relevance": low_relevance.get(domain, False),
-                "retrieved_sources": sources,
-                "reflection_attempt": final_state.get("reflection_count", 0),
-            }
-            supabase_client.table("ticket_drafts").insert(draft_payload).execute()
+        
         
         # Save Resolution if resolved (resolved_by is NULL — no FK issue since column allows NULL)
         if not is_escalated and final_response:
@@ -130,29 +111,31 @@ async def process_ticket(ticket: TicketRequest) -> dict:
                 "ticket_id": ticket.ticket_id,
                 "final_response": final_response,
                 "escalated": False,
-                "total_reflection_count": final_state.get("reflection_count", 0),
+                "reasoning_summary": "Resolved automatically"
             }
             supabase_client.table("resolutions").insert(resolution_payload).execute()
-        
+
+        agent_drafts = final_state.get("agent_drafts", {})
         # Save to human_reviews if escalated
         if is_escalated:
             escalation_reasons = final_state.get("escalation_reasons", [])
-            # Pick the best draft we have even if escalated
-            best_draft = next(iter(agent_drafts.values()), None) if agent_drafts else None
-            review_payload = {
-                "ticket_id": ticket.ticket_id,
-                "original_draft": best_draft,
-                "decision": "pending",
-                "notes": "Human review required: " + ", ".join(escalation_reasons) if escalation_reasons else "Escalated by system",
-            }
-            supabase_client.table("human_reviews").insert(review_payload).execute()
-            # Also save as resolution so admin panel can track it
+            agent_drafts = final_state.get("agent_drafts", {})
+
+            best_draft = next(iter(agent_drafts.values()), None)
+
             supabase_client.table("resolutions").insert({
                 "ticket_id": ticket.ticket_id,
                 "final_response": best_draft or "Escalated to human review.",
                 "escalated": True,
-                "escalation_reasons": escalation_reasons,
-                "total_reflection_count": final_state.get("reflection_count", 0),
+                "reasoning_summary": ", ".join(escalation_reasons)
+            }).execute()
+
+        elif final_response:
+            supabase_client.table("resolutions").insert({
+                "ticket_id": ticket.ticket_id,
+                "final_response": final_response,
+                "escalated": False,
+                "reasoning_summary": "Automatically resolved"
             }).execute()
             
     except Exception as e:

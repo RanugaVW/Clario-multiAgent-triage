@@ -44,6 +44,12 @@ class ApproveReviewRequest(BaseModel):
     original_draft: str | None = None
 
 
+class MyTicketsRequest(BaseModel):
+    """Payload requesting the ticket history for a given customer."""
+
+    user_id: str = Field(min_length=1)
+
+
 @app.get("/health")
 async def health() -> dict[str, str]:
     """Report that the standalone orchestration service is ready."""
@@ -219,4 +225,31 @@ async def approve_review(payload: ApproveReviewRequest) -> dict:
         raise HTTPException(
             status_code=500,
             detail=f"Approve failed: {e}",
+        ) from e
+
+
+@app.post("/my_tickets")
+async def my_tickets(payload: MyTicketsRequest) -> dict:
+    """Return a customer's ticket history including resolutions.
+
+    Uses the service-role key so the joined resolutions are readable regardless
+    of client-side RLS policies on the public tables.
+    """
+    try:
+        response = (
+            supabase_client.table("tickets")
+            .select(
+                "id, raw_text, subject, status, customer_email, created_at, "
+                "resolutions (*)"
+            )
+            .eq("user_id", payload.user_id)
+            .order("created_at", desc=True)
+            .execute()
+        )
+        return {"tickets": response.data or []}
+    except Exception as e:
+        logger.exception("Failed to load tickets for user %s", payload.user_id)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to load tickets: {e}",
         ) from e

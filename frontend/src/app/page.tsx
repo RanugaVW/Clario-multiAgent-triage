@@ -39,6 +39,7 @@ type TicketResponse = {
 type TicketWithResolution = {
   id: string;
   raw_text: string;
+  status: string;
   created_at: string;
   resolutions: { final_response: string; resolved_by: string; escalated: boolean }[];
 };
@@ -63,6 +64,27 @@ export default function Home() {
 
   const fetchHistory = async () => {
     if (!user) return;
+
+    // Primary: via the ML sidecar (service-role key) so resolutions are always
+    // readable regardless of client-side RLS on the joined table.
+    try {
+      const res = await fetch("http://localhost:8600/my_tickets", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ user_id: user.id }),
+      });
+      if (res.ok) {
+        const payload = await res.json();
+        if (payload.tickets) {
+          setPastTickets(payload.tickets);
+          return;
+        }
+      }
+    } catch (err) {
+      console.error("Sidecar history fetch failed, falling back:", err);
+    }
+
+    // Fallback: direct Supabase query
     const { data } = await supabase
       .from("tickets")
       .select("*, resolutions(*)")

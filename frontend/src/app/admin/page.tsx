@@ -610,7 +610,11 @@ export default function AdminDashboard() {
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               {humanReviewTickets.map((ticket) => (
-                <HumanReviewCard key={ticket.id} ticket={ticket} />
+                <HumanReviewCard
+                  key={ticket.id}
+                  ticket={ticket}
+                  onApproved={fetchData}
+                />
               ))}
             </div>
           )}
@@ -928,8 +932,18 @@ function AgentTicketCard({
 
 // ─── HumanReviewCard ──────────────────────────────────────────────────────────
 
-function HumanReviewCard({ ticket }: { ticket: Ticket }) {
+function HumanReviewCard({
+  ticket,
+  onApproved,
+}: {
+  ticket: Ticket;
+  onApproved: () => void;
+}) {
+  const { user } = useAuth();
   const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
   const aiResolution = ticket.resolutions?.find(
     (r) => r.final_response && !r.escalated,
   );
@@ -946,26 +960,85 @@ function HumanReviewCard({ ticket }: { ticket: Ticket }) {
   const classification = ticket.ticket_classifications?.[0];
   const escalationResolution = ticket.resolutions?.find((r) => r.escalated);
 
-  const escalationReasons =
-    escalationResolution?.escalation_reasons || [];
+  const escalationReasons = escalationResolution?.escalation_reasons || [];
+
+  const takeOverReview = async () => {
+    setSaving(true);
+    setError(null);
+    const { error } = await supabase
+      .from("tickets")
+      .update({ status: "processing", updated_at: new Date().toISOString() })
+      .eq("id", ticket.id);
+    setSaving(false);
+    if (error) {
+      setError(`Failed to take over review: ${error.message}`);
+      return;
+    }
+    setEditing(true);
+  };
+
+  const cancelTakeOver = async () => {
+    setSaving(true);
+    setError(null);
+    const { error } = await supabase
+      .from("tickets")
+      .update({ status: "escalated", updated_at: new Date().toISOString() })
+      .eq("id", ticket.id);
+    setSaving(false);
+    if (error) {
+      setError(`Failed to release review: ${error.message}`);
+      return;
+    }
+    setEditing(false);
+  };
 
   const approveResponse = async () => {
-    const resolutionId = ticket.resolutions?.find((r) => r.escalated)?.id;
+    if (!response.trim()) {
+      setError("Response cannot be empty.");
+      return;
+    }
+    setSaving(true);
+    setError(null);
 
-    if (!resolutionId) return;
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
+      let res: Response;
+      try {
+        res = await fetch("http://localhost:8600/approve_review", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ticket_id: ticket.id,
+            final_response: response,
+            reviewer_id: user?.id,
+            original_draft: bestDraft,
+          }),
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timeoutId);
+      }
 
-    const { error } = await supabase
-      .from("resolutions")
-      .update({
-        final_response: response,
-        escalated: false,
-        resolved_at: new Date().toISOString(),
-      })
-      .eq("id", resolutionId);
+      const payload = await res.json();
+      if (!res.ok) {
+        throw new Error(payload.detail || "Approve request failed");
+      }
 
-    if (!error) {
       setEditing(false);
-      window.location.reload();
+      onApproved();
+    } catch (err) {
+      const isAbort = err instanceof Error && err.name === "AbortError";
+      const isNetwork =
+        err instanceof TypeError && err.message.toLowerCase().includes("fetch");
+      const message = err instanceof Error ? err.message : "";
+      setError(
+        isAbort || isNetwork
+          ? "Cannot reach the ML sidecar at http://localhost:8600. Make sure it's running."
+          : message || "Failed to approve review.",
+      );
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -1058,19 +1131,44 @@ function HumanReviewCard({ ticket }: { ticket: Ticket }) {
           )}
         </div>
 
+        {error && (
+          <p className="text-xs text-red-400 bg-red-950/30 border border-red-500/30 rounded-xl px-3 py-2">
+            {error}
+          </p>
+        )}
+
         {editing ? (
-          <button
-            onClick={approveResponse}
-            className="w-full bg-emerald-500 hover:bg-emerald-400 text-white text-sm font-semibold py-2.5 rounded-xl"
-          >
-            Approve Response
-          </button>
+          <div className="space-y-2">
+            <button
+              onClick={approveResponse}
+              disabled={saving}
+              className="w-full bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-white text-sm font-semibold py-2.5 rounded-xl flex items-center justify-center"
+            >
+              {saving ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                "Approve Response"
+              )}
+            </button>
+            <button
+              onClick={cancelTakeOver}
+              disabled={saving}
+              className="w-full bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-300 text-sm font-semibold py-2 rounded-xl"
+            >
+              Release Review
+            </button>
+          </div>
         ) : (
           <button
-            onClick={() => setEditing(true)}
-            className="w-full bg-gradient-to-r from-indigo-500 to-sky-500 hover:from-indigo-400 hover:to-sky-400 text-white text-sm font-semibold py-2.5 rounded-xl"
+            onClick={takeOverReview}
+            disabled={saving}
+            className="w-full bg-gradient-to-r from-indigo-500 to-sky-500 hover:from-indigo-400 hover:to-sky-400 disabled:opacity-50 text-white text-sm font-semibold py-2.5 rounded-xl flex items-center justify-center"
           >
-            Take Over Review
+            {saving ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              "Take Over Review"
+            )}
           </button>
         )}
       </div>

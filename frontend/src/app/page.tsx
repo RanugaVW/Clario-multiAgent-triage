@@ -40,7 +40,7 @@ type TicketWithResolution = {
   id: string;
   raw_text: string;
   created_at: string;
-  resolutions: { final_response: string; resolved_by: string }[];
+  resolutions: { final_response: string; resolved_by: string; escalated: boolean }[];
 };
 
 import { useAuth } from "../contexts/AuthContext";
@@ -459,7 +459,7 @@ export default function Home() {
                             AI Response
                           </span>
                           <p className="text-emerald-300 text-xs leading-relaxed">
-                            {t.resolutions[0].final_response}
+                            {resolution?.final_response}
                           </p>
                         </div>
                       ) : (

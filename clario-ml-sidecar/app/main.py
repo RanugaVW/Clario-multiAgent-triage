@@ -5,15 +5,13 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, UploadFile, File
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from app.graph.graph_builder import build_graph
 from app.graph.handoff_node import build_handoff_package
-
-from app.tools.transcription_tool import transcribe_audio
 
 logger = logging.getLogger(__name__)
 app = FastAPI(title="Clario Agent Orchestration")
@@ -40,17 +38,6 @@ class TicketRequest(BaseModel):
 async def health() -> dict[str, str]:
     """Report that the standalone orchestration service is ready."""
     return {"status": "ok"}
-
-@app.post("/transcribe")
-async def transcribe(file: UploadFile = File(...)) -> dict[str, str]:
-    """Transcribe an uploaded audio clip into text using the local Whisper model."""
-    audio_bytes = await file.read()
-    try:
-        text = transcribe_audio(audio_bytes)
-    except Exception as e:
-        logger.exception("Transcription failed")
-        raise HTTPException(status_code=500, detail="Transcription failed.") from e
-    return {"text": text}
 
 
 @app.get("/", include_in_schema=False)

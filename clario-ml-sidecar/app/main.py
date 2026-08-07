@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -32,6 +33,21 @@ class TicketRequest(BaseModel):
 
     ticket_id: str = Field(min_length=1)
     raw_text: str = Field(min_length=1)
+
+
+class ApproveReviewRequest(BaseModel):
+    """Payload for a human agent/admin approving an escalated ticket review."""
+
+    ticket_id: str = Field(min_length=1)
+    final_response: str = Field(min_length=1)
+    reviewer_id: str | None = None
+    original_draft: str | None = None
+
+
+class MyTicketsRequest(BaseModel):
+    """Payload requesting the ticket history for a given customer."""
+
+    user_id: str = Field(min_length=1)
 
 
 @app.get("/health")
@@ -103,26 +119,7 @@ async def process_ticket(ticket: TicketRequest) -> dict:
         }
         supabase_client.table("ticket_classifications").insert(classification_payload).execute()
         
-        # Save RAG Drafts for each domain processed
-        agent_drafts = final_state.get("agent_drafts", {})
-        rag_scores = final_state.get("rag_top_score", {})
-        low_relevance = final_state.get("low_relevance_flags", {})
-        retrieved = final_state.get("retrieved_context", {})
-        for domain, draft_text in agent_drafts.items():
-            sources = [
-                {"text": r.get("text", ""), "source_file": r.get("source_file", ""), "score": r.get("score", 0)}
-                for r in retrieved.get(domain, [])
-            ]
-            draft_payload = {
-                "ticket_id": ticket.ticket_id,
-                "domain": domain,
-                "draft_text": draft_text,
-                "rag_top_score": rag_scores.get(domain, 0.0),
-                "low_relevance": low_relevance.get(domain, False),
-                "retrieved_sources": sources,
-                "reflection_attempt": final_state.get("reflection_count", 0),
-            }
-            supabase_client.table("ticket_drafts").insert(draft_payload).execute()
+        
         
         # Save Resolution if resolved (resolved_by is NULL — no FK issue since column allows NULL)
         if not is_escalated and final_response:
@@ -130,29 +127,31 @@ async def process_ticket(ticket: TicketRequest) -> dict:
                 "ticket_id": ticket.ticket_id,
                 "final_response": final_response,
                 "escalated": False,
-                "total_reflection_count": final_state.get("reflection_count", 0),
+                "reasoning_summary": "Resolved automatically"
             }
             supabase_client.table("resolutions").insert(resolution_payload).execute()
-        
+
+        agent_drafts = final_state.get("agent_drafts", {})
         # Save to human_reviews if escalated
         if is_escalated:
             escalation_reasons = final_state.get("escalation_reasons", [])
-            # Pick the best draft we have even if escalated
-            best_draft = next(iter(agent_drafts.values()), None) if agent_drafts else None
-            review_payload = {
-                "ticket_id": ticket.ticket_id,
-                "original_draft": best_draft,
-                "decision": "pending",
-                "notes": "Human review required: " + ", ".join(escalation_reasons) if escalation_reasons else "Escalated by system",
-            }
-            supabase_client.table("human_reviews").insert(review_payload).execute()
-            # Also save as resolution so admin panel can track it
+            agent_drafts = final_state.get("agent_drafts", {})
+
+            best_draft = next(iter(agent_drafts.values()), None)
+
             supabase_client.table("resolutions").insert({
                 "ticket_id": ticket.ticket_id,
                 "final_response": best_draft or "Escalated to human review.",
                 "escalated": True,
-                "escalation_reasons": escalation_reasons,
-                "total_reflection_count": final_state.get("reflection_count", 0),
+                "reasoning_summary": ", ".join(escalation_reasons)
+            }).execute()
+
+        elif final_response:
+            supabase_client.table("resolutions").insert({
+                "ticket_id": ticket.ticket_id,
+                "final_response": final_response,
+                "escalated": False,
+                "reasoning_summary": "Automatically resolved"
             }).execute()
             
     except Exception as e:
@@ -161,3 +160,96 @@ async def process_ticket(ticket: TicketRequest) -> dict:
     if is_escalated:
         return {"state": final_state, "handoff_package": handoff}
     return {"state": final_state, "final_response": final_response}
+
+
+@app.post("/approve_review")
+async def approve_review(payload: ApproveReviewRequest) -> dict:
+    """Approve a human-review ticket: mark it resolved and persist the final response.
+
+    Uses the service-role key so the write is allowed regardless of client-side RLS
+    policies on the public tables.
+    """
+    now = datetime.now(timezone.utc).isoformat()
+    try:
+        # 1. Mark the ticket resolved
+        supabase_client.table("tickets").update(
+            {"status": "resolved", "updated_at": now}
+        ).eq("id", payload.ticket_id).execute()
+
+        # 2. Flip every escalated resolution for this ticket to resolved
+        result = (
+            supabase_client.table("resolutions")
+            .update(
+                {
+                    "final_response": payload.final_response,
+                    "escalated": False,
+                    "resolved_by": payload.reviewer_id,
+                    "resolved_at": now,
+                }
+            )
+            .eq("ticket_id", payload.ticket_id)
+            .eq("escalated", True)
+            .select("id")
+            .execute()
+        )
+
+        # 3. If no escalated resolution existed, record the approved response
+        if not (result.data or []):
+            supabase_client.table("resolutions").insert(
+                {
+                    "ticket_id": payload.ticket_id,
+                    "final_response": payload.final_response,
+                    "escalated": False,
+                    "resolved_by": payload.reviewer_id,
+                    "resolved_at": now,
+                }
+            ).execute()
+
+        # 4. Record the human review decision
+        supabase_client.table("human_reviews").insert(
+            {
+                "ticket_id": payload.ticket_id,
+                "reviewer_id": payload.reviewer_id,
+                "original_draft": payload.original_draft,
+                "final_draft": payload.final_response,
+                "decision": "approved",
+                "reviewed_at": now,
+            }
+        ).execute()
+
+        return {"ok": True, "ticket_id": payload.ticket_id}
+    except Exception as e:
+        logger.exception(
+            "Failed to approve review for ticket %s", payload.ticket_id
+        )
+        raise HTTPException(
+            status_code=500,
+            detail=f"Approve failed: {e}",
+        ) from e
+
+
+@app.post("/my_tickets")
+async def my_tickets(payload: MyTicketsRequest) -> dict:
+    """Return a customer's ticket history including resolutions.
+
+    Uses the service-role key so the joined resolutions are readable regardless
+    of client-side RLS policies on the public tables.
+    """
+    try:
+        response = (
+            supabase_client.table("tickets")
+            .select(
+                "id, raw_text, subject, status, customer_email, created_at, "
+                "resolutions (*)"
+            )
+            .eq("user_id", payload.user_id)
+            .order("created_at", desc=True)
+            .execute()
+        )
+        return {"tickets": response.data or []}
+    except Exception as e:
+        logger.exception("Failed to load tickets for user %s", payload.user_id)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to load tickets: {e}",
+        ) from e

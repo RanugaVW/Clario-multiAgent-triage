@@ -36,8 +36,6 @@ export default function Login() {
       
       if (role === 'admin') {
         router.push('/admin');
-      } else if (role === 'agent') {
-        router.push('/agent');
       } else {
         router.push('/');
       }

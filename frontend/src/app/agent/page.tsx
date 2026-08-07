@@ -16,13 +16,36 @@ const MOCK_TICKETS = [
 export default function AgentDashboard() {
   const { user, role, loading } = useAuth();
   const router = useRouter();
-  const [tickets, setTickets] = useState(MOCK_TICKETS);
+  const [tickets, setTickets] = useState<any[]>([]);
+  const [fetching, setFetching] = useState(true);
+useEffect(() => {
+  const fetchTickets = async () => {
+    const { data, error } = await supabase
+      .from('tickets')
+      .select(`
+        *,
+        ticket_classifications (
+          category,
+          sentiment,
+          priority,
+          confidence,
+          routing_decision
+        )
+      `)
+      .eq('status', 'escalated')
+      .order('created_at', { ascending: false });
 
-  useEffect(() => {
-    if (!loading && !user && !role) {
-      // router.push('/login');
+    if (error) {
+      console.error("Ticket fetch error:", error);
+      return;
     }
-  }, [user, role, loading, router]);
+
+    setTickets(data || []);
+    setFetching(false);
+  };
+
+  fetchTickets();
+}, []);
 
   const handleLogout = async () => {
     await supabase.auth.signOut();
@@ -85,14 +108,14 @@ export default function AgentDashboard() {
                 </div>
                 <div>
                   <h3 className="font-semibold text-slate-100 flex items-center">
-                    {ticket.id}
+                    {ticket.subject || "Untitled Ticket"}
                     <span className="ml-3 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-800 text-slate-300">
-                      {ticket.category}
+                      {ticket.ticket_classifications?.[0]?.category}
                     </span>
                   </h3>
                   <div className="flex items-center text-sm text-slate-400 mt-1 space-x-4">
                     <span className="flex items-center"><Clock className="w-3 h-3 mr-1" /> {ticket.time}</span>
-                    <span className="flex items-center">Priority: {ticket.priority}</span>
+                    <span className="flex items-center">Priority: {ticket.ticket_classifications?.[0]?.priority}</span>
                   </div>
                 </div>
               </div>
